@@ -25,7 +25,8 @@ class DesktopStore:
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA foreign_keys=ON'); self.db.execute('PRAGMA busy_timeout=2000')
         self.db.executescript('''
-            CREATE TABLE IF NOT EXISTS ui_projects(id TEXT PRIMARY KEY,label TEXT NOT NULL,payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ui_projects(id TEXT PRIMARY KEY,label TEXT NOT NULL,payload TEXT NOT NULL,
+                hidden INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS ui_sessions(project TEXT NOT NULL REFERENCES ui_projects,id TEXT NOT NULL,
                 label TEXT NOT NULL,marker TEXT NOT NULL DEFAULT '',PRIMARY KEY(project,id));
             CREATE TABLE IF NOT EXISTS ui_drafts(project TEXT NOT NULL,session TEXT NOT NULL,payload TEXT NOT NULL,
@@ -34,8 +35,12 @@ class DesktopStore:
                 hash TEXT NOT NULL,PRIMARY KEY(id,revision));
             CREATE TABLE IF NOT EXISTS ui_settings(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
         ''')
-        columns={r[1] for r in self.db.execute('PRAGMA table_info(ui_sessions)')}
-        if 'hidden' not in columns:self.db.execute('ALTER TABLE ui_sessions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0')
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            for table in ('ui_projects', 'ui_sessions'):
+                columns = {row[1] for row in self.db.execute(f'PRAGMA table_info({table})')}
+                if 'hidden' not in columns:
+                    self.db.execute(f'ALTER TABLE {table} ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0')
         self.accounts = SessionAccounts(self)
 
     def __enter__(self): return self
@@ -45,22 +50,32 @@ class DesktopStore:
     def add_project(self, project, label, configuration):
         allowed = {'target','spec_path','policy_path','mappings_path','connection_path','login_schema','image','history_path'}
         if set(configuration) - allowed: raise ValueError('desktop_project_fields')
-        old = self.project(project, required=False)
+        old = self.project(project, required=False, include_hidden=True)
         if old and old['configuration'].get('target') != configuration.get('target'):
             raise ValueError('desktop_project_target_immutable')
         with self.lock:
-            self.db.execute('INSERT OR REPLACE INTO ui_projects VALUES(?,?,?)',
+            self.db.execute('''INSERT INTO ui_projects(id,label,payload) VALUES(?,?,?)
+                ON CONFLICT(id) DO UPDATE SET label=excluded.label,payload=excluded.payload''',
                             (project, str(label)[:200], encoded(configuration)))
 
-    def project(self, project, *, required=True):
+    def project(self, project, *, required=True, include_hidden=False):
         row = self.db.execute('SELECT * FROM ui_projects WHERE id=?', (project,)).fetchone()
-        if row is None:
+        if row is None or (row['hidden'] and not include_hidden):
             if required: raise ValueError('desktop_unknown_project')
             return None
         return {'id': row['id'], 'label': row['label'], 'configuration': json.loads(row['payload'])}
 
-    def projects(self):
-        return [self.project(r['id']) for r in self.db.execute('SELECT id FROM ui_projects ORDER BY rowid')]
+    def projects(self, *, hidden=False):
+        rows = self.db.execute('SELECT * FROM ui_projects WHERE hidden=? ORDER BY rowid', (int(hidden),))
+        return [{'id': row['id'], 'label': row['label'], 'configuration': json.loads(row['payload'])}
+                for row in rows]
+
+    def hide_project(self, project, *, hidden=True):
+        with self.lock, self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            self.db.execute('UPDATE ui_projects SET hidden=? WHERE id=?', (int(hidden), project))
+            if hidden and (self.setting('selection') or [])[:1] == [project]:
+                self.set_setting('selection', None)
 
     def add_session(self, project, session=None, label='Основная', *, restore_legacy=False):
         self.project(project); session = session or uuid.uuid4().hex

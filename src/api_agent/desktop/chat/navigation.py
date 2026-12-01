@@ -101,11 +101,15 @@ class NavigationMixin:
                 tree.session_tooltips[key]=tooltip
                 item=node.add_leaf(label,data=key)
                 if selected==item.data:tree.move_cursor(item)
-        tree.root.add_leaf(Text('+ Добавить проект',style='bold cyan'),data=(None,None));tree.root.expand()
+        tree.root.add_leaf(Text('+ Добавить проект',style='bold cyan'),data=(None,None))
+        if self.store.projects(hidden=True):
+            tree.root.add_leaf(Text('Восстановить проект'),data=(None,'restore-project'))
+        tree.root.expand()
         tree.refresh_session_tooltip()
     def navigation_menu(self,data,point=None):
         if not data or data==(None,None):self.project_form();return
         project,session=data
+        if project is None:self.restore_project();return
         tree=self.query_one('#navigation',Tree)
         point=point or (tree.region.right-2,max(tree.region.y,tree.region.y+tree.cursor_line-int(tree.scroll_y)))
         if session:
@@ -139,10 +143,11 @@ class NavigationMixin:
         else:
             def action(key):
                 if not key:return
+                if key=='delete-project':
+                    self.confirm_project_removal(project);return
                 self.action_save()
                 if project!=self.project:
-                    sessions=self.store.sessions(project)
-                    self.open_session(project,sessions[0]['id'] if sessions else self.store.add_session(project))
+                    self.open_first_project_session(project)
                 if key=='session':
                     session=self.store.add_session(project,label='Новая сессия');self.open_session(project,session);self.refresh_navigation()
                 elif key=='restore':
@@ -151,7 +156,52 @@ class NavigationMixin:
                         if value:self.store.hide_session(project,value,hidden=False);self.refresh_navigation()
                     self.push_screen(ChoiceDialog('Скрытые сессии',[(s['id'],s['label']) for s in hidden]),restore)
                 else:self.project_action(key)
-            self.push_screen(PopupMenu('Проект',[('session','+ Новая сессия'),('results','Сохранённые результаты'),('catalog','Каталог операций'),('policy','Политики операций'),('settings','Настройки проекта'),('restore','Восстановить сессию')],tree,point=point),action)
+            self.push_screen(PopupMenu('Проект',[('session','+ Новая сессия'),('results','Сохранённые результаты'),
+                ('catalog','Каталог операций'),('policy','Политики операций'),('settings','Настройки проекта'),
+                ('restore','Восстановить сессию'),('delete-project','× Удалить проект')],tree,point=point),action)
+
+    def confirm_project_removal(self, project):
+        def busy():
+            return self.preparing or self.launching or self.controller.busy
+
+        if busy():
+            self.set_status('Дождитесь завершения текущего запуска')
+            return
+
+        def confirmed(value):
+            if value != 'yes':
+                return
+            if busy():
+                self.set_status('Дождитесь завершения текущего запуска')
+                return
+            self.action_save()
+            self.store.hide_project(project)
+            if self.project == project:
+                self.clear_session()
+                visible = self.store.projects()
+                if visible:
+                    self.open_first_project_session(visible[0]['id'])
+            self.refresh_navigation()
+
+        self.push_screen(ChoiceDialog('Удалить проект из списка? Сессии и история запусков сохранятся.',
+            [('yes','Удалить из списка'),('no','Отмена')]),confirmed)
+
+    def restore_project(self):
+        def confirmed(project):
+            if project:
+                self.store.hide_project(project, hidden=False)
+                if self.project is None:
+                    self.open_first_project_session(project)
+                self.refresh_navigation()
+
+        hidden = self.store.projects(hidden=True)
+        if hidden:
+            self.push_screen(ChoiceDialog('Скрытые проекты',[(p['id'],p['label']) for p in hidden]),confirmed)
+
+    def open_first_project_session(self, project):
+        sessions = self.store.sessions(project)
+        self.open_session(project,sessions[0]['id'] if sessions else self.store.add_session(project))
+
     def session_account(self,project,session,*,remove=False):
         if self.preparing or self.launching or self.controller.busy:
             self.set_status('Дождитесь завершения текущего запуска');return
@@ -171,7 +221,7 @@ class NavigationMixin:
     def on_tree_node_selected(self,event):
         if event.control.id!='navigation' or not event.node.data:return
         project,session=event.node.data
-        if project is None:self.call_after_refresh(self.project_form)
+        if project is None:self.call_after_refresh(self.navigation_menu,event.node.data)
         elif session:self.open_session(project,session)
     def show_settings(self):
         def selected(value):

@@ -221,9 +221,29 @@ class AgentApp(NavigationMixin,ConversationMixin,InspectorMixin,SubmissionMixin,
         self.loading_draft=True;self.query_one('#goal',TextArea).text=self.draft['goal'];self.loading_draft=False
         label=next(s['label'] for s in self.store.sessions(project) if s['id']==session)
         self.query_one('#session-title',Label).update(self.store.project(project)['label']+' / '+label)
-        self.query_one('#inspector').display=False;self.remove_class('inspector-full');self.inspected_run=None
-        self.message_offset=0;self.selection=None;self.query_one('#json-tree',JsonInspector).reset_exchange();self.refresh_messages();self.update_controls()
+        self.reset_session_view()
+        self.refresh_messages();self.update_controls()
         self.refresh_context_usage()
+
+    def clear_session(self):
+        self.project=self.session=None
+        self.draft={}
+        self.draft_revision+=1
+        self.follow_live=False
+        self.loading_draft=True;self.query_one('#goal',TextArea).text='';self.loading_draft=False
+        self.query_one('#session-title',Label).update('Добавьте или выберите проект')
+        self.reset_session_view()
+        self.query_one('#conversation',ListView).clear()
+        self.query_one('#messages-more',Button).display=False
+        self.message_data={}
+        self.rendered_message_ids=[]
+        self.rendered_scope=None
+        self.update_controls()
+        self.refresh_context_usage()
+
+    def reset_session_view(self):
+        self.query_one('#inspector').display=False;self.remove_class('inspector-full');self.inspected_run=None
+        self.message_offset=0;self.selection=None;self.query_one('#json-tree',JsonInspector).reset_exchange()
 
     def refresh_context_usage(self):
         meter = self.query_one_optional('#context-meter', Horizontal)
@@ -365,12 +385,19 @@ class AgentApp(NavigationMixin,ConversationMixin,InspectorMixin,SubmissionMixin,
         else:self.inspector_action(key)
 
     def project_menu(self):
-        self.push_screen(ChoiceDialog('Действия проекта', [('new','Добавить проект'),('results','Сохранённые результаты'),
-            ('catalog','Каталог операций'),('policy','Политики операций'),('settings','Настройки проекта')]),self.project_action)
+        options=[('new','Добавить проект'),('results','Сохранённые результаты'),
+            ('catalog','Каталог операций'),('policy','Политики операций'),('settings','Настройки проекта')]
+        if self.project:
+            options.append(('delete-project','Удалить проект'))
+        if self.store.projects(hidden=True):
+            options.append(('restore-project','Восстановить проект'))
+        self.push_screen(ChoiceDialog('Действия проекта', options),self.project_action)
 
     @read_feedback
     def project_action(self,key):
         if key=='new':self.project_form()
+        elif key=='restore-project':self.restore_project()
+        elif key=='delete-project' and self.project:self.confirm_project_removal(self.project)
         elif key and self.project:
             from api_agent.desktop.views.project_views import open_project_view
             open_project_view(self,key)
